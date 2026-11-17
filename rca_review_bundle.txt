@@ -1,0 +1,706 @@
+﻿
+
+==============================================
+FILE: .\agent\diagnostic_engine.py
+==============================================
+
+
+import psutil
+from datetime import datetime
+
+CPU_LIMIT = 80
+RAM_LIMIT = 80
+DISK_LIMIT = 90
+
+
+def diagnose_server():
+
+    print("\n========== SMARTOPS DIAGNOSTICS ==========")
+
+    cpu = psutil.cpu_percent(interval=1)
+    ram = psutil.virtual_memory().percent
+    disk = psutil.disk_usage("C:\\").percent
+
+    problems = []
+
+    # CPU diagnosis
+    if cpu > CPU_LIMIT:
+        problems.append("High CPU usage detected")
+
+    # RAM diagnosis
+    if ram > RAM_LIMIT:
+        problems.append("High RAM usage detected")
+
+    # Disk diagnosis
+    if disk > DISK_LIMIT:
+        problems.append("Low disk storage detected")
+
+    print("\nTime:", datetime.now().strftime("%H:%M:%S"))
+
+    print("\nServer Metrics:")
+    print("CPU:", cpu, "%")
+    print("RAM:", ram, "%")
+    print("Disk:", disk, "%")
+
+    print("\nDiagnostic Results:")
+
+    if problems:
+
+        for problem in problems:
+            print("[WARNING]", problem)
+
+        print("\nRecommended Actions:")
+
+        if cpu > CPU_LIMIT:
+            print("- Investigate CPU-consuming processes")
+
+        if ram > RAM_LIMIT:
+            print("- Review memory-consuming applications")
+
+        if disk > DISK_LIMIT:
+            print("- Review unnecessary files and storage")
+
+    else:
+        print("[HEALTHY] No threshold violations detected")
+
+    print("\n========== DIAGNOSTICS COMPLETED ==========")
+
+
+if __name__ == "__main__":
+    diagnose_server()
+
+
+
+==============================================
+FILE: .\agent\intelligence_engine.py
+==============================================
+
+import psutil
+from datetime import datetime
+
+
+# ==========================================
+# SMARTOPS INTELLIGENCE CONFIGURATION
+# ==========================================
+
+THRESHOLDS = {
+    "CPU": {
+        "warning": 80,
+        "critical": 95
+    },
+    "RAM": {
+        "warning": 80,
+        "critical": 95
+    },
+    "DISK": {
+        "warning": 90,
+        "critical": 98
+    }
+}
+
+PROCESS_MEMORY_LIMIT_MB = 500
+
+PROTECTED_PROCESSES = {
+    "system",
+    "system idle process",
+    "registry",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "dwm.exe",
+    "explorer.exe",
+    "memcompression"
+}
+
+
+# ==========================================
+# RESOURCE CLASSIFICATION
+# ==========================================
+
+def classify_resource(name, value):
+
+    limits = THRESHOLDS[name]
+
+    if value >= limits["critical"]:
+        return "CRITICAL"
+
+    if value >= limits["warning"]:
+        return "WARNING"
+
+    return "NORMAL"
+
+
+# ==========================================
+# RESOURCE DIAGNOSTICS
+# ==========================================
+
+def analyze_resources(cpu, ram, disk):
+
+    resources = {
+        "CPU": cpu,
+        "RAM": ram,
+        "DISK": disk
+    }
+
+    findings = []
+    recommendations = []
+
+    for name, value in resources.items():
+
+        status = classify_resource(name, value)
+
+        if status == "NORMAL":
+            continue
+
+        findings.append({
+            "resource": name,
+            "usage_percent": round(value, 2),
+            "severity": status
+        })
+
+        if name == "CPU":
+
+            recommendations.append(
+                "Inspect CPU-intensive applications "
+                "and check for unusually high workloads."
+            )
+
+        elif name == "RAM":
+
+            recommendations.append(
+                "Inspect memory-consuming applications. "
+                "Close unnecessary applications manually "
+                "after reviewing them."
+            )
+
+        elif name == "DISK":
+
+            recommendations.append(
+                "Review disk space usage, temporary files "
+                "and large unnecessary files before cleanup."
+            )
+
+    return findings, recommendations
+
+
+# ==========================================
+# PROCESS INTELLIGENCE
+# ==========================================
+
+def analyze_processes():
+
+    processes = []
+
+    for process in psutil.process_iter(
+        ["pid", "name", "memory_info"]
+    ):
+
+        try:
+
+            info = process.info
+
+            if not info["memory_info"]:
+                continue
+
+            name = info["name"] or "Unknown"
+
+            memory_mb = (
+                info["memory_info"].rss / (1024 * 1024)
+            )
+
+            normalized_name = name.lower()
+
+            is_protected = (
+                normalized_name in PROTECTED_PROCESSES
+            )
+
+            if is_protected:
+
+                classification = "PROTECTED"
+
+            elif memory_mb >= PROCESS_MEMORY_LIMIT_MB:
+
+                classification = "HIGH MEMORY"
+
+            else:
+
+                classification = "NORMAL"
+
+            if is_protected:
+
+                recommendation = (
+                    "PROTECTED - Never terminate this process."
+                )
+
+            elif classification == "HIGH MEMORY":
+
+                recommendation = (
+                    "REVIEW - Inspect the application "
+                    "and its memory usage manually."
+                )
+
+            else:
+
+                recommendation = "NORMAL"
+
+            processes.append({
+                "pid": info["pid"],
+                "name": name,
+                "memory_mb": round(memory_mb, 2),
+                "classification": classification,
+                "recommendation": recommendation
+            })
+
+        except (
+            psutil.NoSuchProcess,
+            psutil.AccessDenied,
+            psutil.ZombieProcess
+        ):
+            continue
+
+    processes.sort(
+        key=lambda item: item["memory_mb"],
+        reverse=True
+    )
+
+    return processes[:10]
+
+
+# ==========================================
+# MAIN INTELLIGENCE ENGINE
+# ==========================================
+
+def run_intelligence(cpu, ram, disk):
+
+    findings, recommendations = analyze_resources(
+        cpu,
+        ram,
+        disk
+    )
+
+    processes = analyze_processes()
+
+    high_memory_processes = [
+        process
+        for process in processes
+        if process["classification"] == "HIGH MEMORY"
+    ]
+
+    for process in high_memory_processes:
+
+        recommendations.append(
+            f"Review {process['name']} "
+            f"(PID: {process['pid']}) using "
+            f"{process['memory_mb']} MB RAM."
+        )
+
+    if not findings and not high_memory_processes:
+
+        overall_status = "HEALTHY"
+
+    elif any(
+        item["severity"] == "CRITICAL"
+        for item in findings
+    ):
+
+        overall_status = "CRITICAL"
+
+    else:
+
+        overall_status = "NEEDS ATTENTION"
+
+    if not recommendations:
+
+        recommendations.append(
+            "No immediate action required. "
+            "Continue monitoring server health."
+        )
+
+    return {
+        "engine": "SmartOps Intelligence Engine",
+        "timestamp": datetime.now().isoformat(),
+        "overall_status": overall_status,
+        "metrics": {
+            "cpu": round(cpu, 2),
+            "ram": round(ram, 2),
+            "disk": round(disk, 2)
+        },
+        "findings": findings,
+        "processes": processes,
+        "high_memory_candidates": high_memory_processes,
+        "recommendations": recommendations,
+        "execution_performed": False,
+        "mode": "ANALYSIS_ONLY"
+    }
+
+
+# ==========================================
+# MANUAL TEST
+# ==========================================
+
+if __name__ == "__main__":
+
+    print("\n===== SMARTOPS INTELLIGENCE ENGINE =====")
+
+    cpu = psutil.cpu_percent(interval=1)
+    ram = psutil.virtual_memory().percent
+    disk = psutil.disk_usage("C:\\").percent
+
+    result = run_intelligence(cpu, ram, disk)
+
+    print("\nOverall Status:", result["overall_status"])
+
+    print("\nResource Findings:")
+
+    for finding in result["findings"]:
+        print(finding)
+
+    print("\nTop RAM Processes:")
+
+    for process in result["processes"]:
+        print(
+            process["name"],
+            "| PID:", process["pid"],
+            "| RAM:", process["memory_mb"], "MB",
+            "|", process["classification"]
+        )
+
+    print("\nRecommendations:")
+
+    for recommendation in result["recommendations"]:
+        print("-", recommendation)
+
+    print("\nExecution performed:", result["execution_performed"])
+    print("Mode:", result["mode"])
+
+    print("\n===== ANALYSIS COMPLETED =====")
+
+
+
+==============================================
+FILE: .\agent\process_analyzer.py
+==============================================
+
+import psutil
+
+# Processes that SmartOps must never recommend for termination.
+PROTECTED_PROCESSES = {
+    "system",
+    "system idle process",
+    "registry",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "winlogon.exe",
+    "dwm.exe",
+    "explorer.exe",
+    "memcompression",
+    "python.exe",
+    "pythonw.exe",
+}
+
+# Applications above this RAM usage will be flagged.
+HIGH_MEMORY_THRESHOLD_MB = 500
+
+
+def analyze_processes():
+
+    print("\n===== SMARTOPS PROCESS ANALYZER =====")
+
+    processes = []
+
+    for process in psutil.process_iter(
+        ["pid", "name", "memory_info"]
+    ):
+
+        try:
+            info = process.info
+            memory = info["memory_info"]
+
+            if not memory:
+                continue
+
+            name = info["name"] or "Unknown"
+            memory_mb = memory.rss / (1024 * 1024)
+
+            protected = name.lower() in PROTECTED_PROCESSES
+
+            process_data = {
+                "pid": info["pid"],
+                "name": name,
+                "memory_mb": round(memory_mb, 2),
+                "protected": protected,
+                "high_memory": (
+                    memory_mb >= HIGH_MEMORY_THRESHOLD_MB
+                ),
+                "recommendation": (
+                    "PROTECTED - Do not terminate"
+                    if protected
+                    else (
+                        "REVIEW - High memory usage"
+                        if memory_mb >= HIGH_MEMORY_THRESHOLD_MB
+                        else "NORMAL"
+                    )
+                )
+            }
+
+            processes.append(process_data)
+
+        except (
+            psutil.NoSuchProcess,
+            psutil.AccessDenied,
+            psutil.ZombieProcess
+        ):
+            continue
+
+    # Highest RAM usage first.
+    processes.sort(
+        key=lambda x: x["memory_mb"],
+        reverse=True
+    )
+
+    print("\nTop 10 RAM Consuming Processes:\n")
+
+    for index, process in enumerate(processes[:10], start=1):
+
+        print(
+            f"{index}. {process['name']} | "
+            f"PID: {process['pid']} | "
+            f"RAM: {process['memory_mb']:.2f} MB | "
+            f"{process['recommendation']}"
+        )
+
+    # Generate safe recommendations.
+    candidates = [
+        process for process in processes
+        if process["high_memory"] and not process["protected"]
+    ]
+
+    print("\n===== RECOVERY ANALYSIS =====")
+
+    if candidates:
+        print("High memory applications found:")
+
+        for process in candidates:
+            print(
+                f"- {process['name']} "
+                f"(PID: {process['pid']}, "
+                f"RAM: {process['memory_mb']:.2f} MB)"
+            )
+
+    else:
+        print("No unprotected high-memory applications found.")
+
+    print("\nNo processes were terminated.")
+    print("===== ANALYSIS COMPLETED =====")
+
+    return {
+        "total_processes": len(processes),
+        "top_processes": processes[:10],
+        "high_memory_candidates": candidates
+    }
+
+
+if __name__ == "__main__":
+    analyze_processes()
+
+
+
+==============================================
+FILE: .\main.py
+==============================================
+
+
+import time
+from datetime import datetime
+
+from agent.monitor import collect_server_metrics
+from agent.process_analyzer import analyze_processes
+
+from backend.database import (
+    initialize_database,
+    save_metrics,
+    save_alert,
+    get_active_alert,
+    resolve_alert
+)
+
+
+# =====================================
+# SMARTOPS CONFIGURATION
+# =====================================
+
+CPU_WARNING = 80
+RAM_WARNING = 80
+DISK_WARNING = 90
+
+CPU_CRITICAL = 95
+RAM_CRITICAL = 95
+DISK_CRITICAL = 98
+
+MONITOR_INTERVAL = 5
+
+
+# =====================================
+# INTELLIGENT ALERT ENGINE
+# =====================================
+
+def check_alert(metric_name, value, warning, critical):
+
+    if value >= critical:
+        severity = "CRITICAL"
+
+    elif value >= warning:
+        severity = "WARNING"
+
+    else:
+        severity = None
+
+    # Resource returned to normal
+    if severity is None:
+
+        resolve_alert(metric_name)
+
+        return False
+
+    # Check SQLite for an existing active alert
+    existing_alert = get_active_alert(metric_name)
+
+    if existing_alert:
+
+        print(
+            f"[ACTIVE] {metric_name} problem continues. "
+            f"Alert ID: {existing_alert['id']}"
+        )
+
+        return False
+
+    # Create a new persistent alert
+    message = (
+        f"High {metric_name} usage detected: {value:.1f}%"
+    )
+
+    saved = save_alert(
+        metric_name,
+        message,
+        severity
+    )
+
+    if saved:
+
+        print(f"[{severity}] {message}")
+
+        return True
+
+    return False
+
+
+# =====================================
+# SMARTOPS MONITORING ENGINE
+# =====================================
+
+def run_smartops():
+
+    initialize_database()
+
+    print("\n======================================")
+    print("       SMARTOPS INTELLIGENT ENGINE")
+    print("======================================")
+
+    print("SQLite connected.")
+    print("Persistent alerts enabled.")
+    print("Duplicate prevention enabled.")
+
+    try:
+
+        while True:
+
+            # Collect server metrics
+            metrics = collect_server_metrics()
+
+            cpu = metrics["cpu"]["usage_percent"]
+            ram = metrics["memory"]["used_percent"]
+            disk = metrics["disk"]["used_percent"]
+
+            hostname = metrics["hostname"]
+
+            print("\n--------------------------------------")
+            print("Time:", datetime.now().strftime("%H:%M:%S"))
+            print("Server:", hostname)
+
+            print(f"CPU Usage: {cpu}%")
+            print(f"RAM Usage: {ram}%")
+            print(f"Disk Usage: {disk}%")
+
+            # Save monitoring data
+            save_metrics(
+                hostname,
+                cpu,
+                ram,
+                disk
+            )
+
+            print("\n===== DIAGNOSTIC ENGINE =====")
+
+            # CPU alert
+            check_alert(
+                "CPU",
+                cpu,
+                CPU_WARNING,
+                CPU_CRITICAL
+            )
+
+            # RAM alert
+            new_ram_alert = check_alert(
+                "RAM",
+                ram,
+                RAM_WARNING,
+                RAM_CRITICAL
+            )
+
+            # Disk alert
+            check_alert(
+                "DISK",
+                disk,
+                DISK_WARNING,
+                DISK_CRITICAL
+            )
+
+            # Analyze processes only when a new RAM alert is created
+            if new_ram_alert:
+
+                print("\n[DIAGNOSTIC] Analyzing RAM-consuming processes...")
+
+                analyze_processes()
+
+            print("\n===== MONITORING SUMMARY =====")
+
+            print("Monitoring cycle completed.")
+            print("Persistent alert records updated.")
+
+            print(
+                f"\nNext monitoring cycle in "
+                f"{MONITOR_INTERVAL} seconds..."
+            )
+
+            time.sleep(MONITOR_INTERVAL)
+
+    except KeyboardInterrupt:
+
+        print("\n\nSmartOps monitoring stopped safely.")
+
+
+# =====================================
+# APPLICATION ENTRY POINT
+# =====================================
+
+if __name__ == "__main__":
+
+    run_smartops()
+

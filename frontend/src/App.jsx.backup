@@ -1,0 +1,777 @@
+
+import { useEffect, useState } from "react";
+
+import {
+  Activity,
+  Server,
+  Cpu,
+  HardDrive,
+  MemoryStick,
+  Bell,
+  ShieldCheck,
+  RefreshCw,
+  LayoutDashboard,
+  AlertTriangle,
+  Zap
+} from "lucide-react";
+
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  AreaChart,
+  Area
+} from "recharts";
+
+const API = "http://127.0.0.1:8000";
+
+
+function MetricCard({ title, value, icon: Icon, color, subtitle }) {
+  return (
+    <div className="metric-card">
+
+      <div className="metric-heading">
+        <span>{title}</span>
+
+        <div className={`metric-icon ${color}`}>
+          <Icon size={21} />
+        </div>
+      </div>
+
+      <div className="metric-value">
+        {value ?? "--"}
+        <small>%</small>
+      </div>
+
+      <div className="metric-subtitle">
+        {subtitle}
+      </div>
+
+    </div>
+  );
+}
+
+
+function App() {
+
+  const [metrics, setMetrics] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [alerts, setAlerts] = useState([]);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [lastUpdated, setLastUpdated] = useState(null);
+
+
+  // Fetch data from FastAPI
+  async function loadDashboard() {
+
+    try {
+
+      const [metricResponse, historyResponse, alertResponse] =
+        await Promise.all([
+
+          fetch(`${API}/metrics`),
+
+          fetch(`${API}/history?limit=20`),
+
+          fetch(`${API}/alerts?limit=10`)
+
+        ]);
+
+
+      if (
+        !metricResponse.ok ||
+        !historyResponse.ok ||
+        !alertResponse.ok
+      ) {
+        throw new Error("Could not load SmartOps data");
+      }
+
+
+      const metricData = await metricResponse.json();
+
+      const historyData = await historyResponse.json();
+
+      const alertData = await alertResponse.json();
+
+
+      // Latest server metrics
+      if (metricData.hostname) {
+        setMetrics(metricData);
+      } else {
+        setMetrics(null);
+      }
+
+
+      // Historical server metrics
+      setHistory(
+
+        (historyData.history || [])
+          .slice()
+          .reverse()
+          .map((item) => ({
+
+            ...item,
+
+            time: new Date(
+              item.recorded_at
+            ).toLocaleTimeString()
+
+          }))
+
+      );
+
+
+      // Server alerts
+      setAlerts(alertData.alerts || []);
+
+      setError("");
+
+      setLastUpdated(new Date());
+
+    }
+
+    catch (err) {
+
+      setError(
+        err.message + ". Check that FastAPI is running."
+      );
+
+    }
+
+    finally {
+
+      setLoading(false);
+
+    }
+
+  }
+
+
+  // Automatically refresh every 5 seconds
+  useEffect(() => {
+
+    loadDashboard();
+
+    const timer = setInterval(
+      loadDashboard,
+      5000
+    );
+
+    return () => clearInterval(timer);
+
+  }, []);
+
+
+  const cpu = metrics?.cpu_usage ?? 0;
+
+  const ram = metrics?.ram_usage ?? 0;
+
+  const disk = metrics?.disk_usage ?? 0;
+
+
+  const healthStatus = !metrics
+    ? "Waiting for data"
+    : cpu > 80 || ram > 80 || disk > 90
+      ? "Needs attention"
+      : "Healthy";
+
+
+  const formatTime = (date) => {
+
+    return date
+      ? date.toLocaleTimeString()
+      : "--";
+
+  };
+
+
+  return (
+
+    <div className="app-shell">
+
+      {/* SIDEBAR */}
+
+      <aside className="sidebar">
+
+        <div className="brand">
+
+          <div className="brand-logo">
+            <Activity size={25} />
+          </div>
+
+          <div>
+            <h2>SmartOps</h2>
+            <span>INTELLIGENT MONITORING</span>
+          </div>
+
+        </div>
+
+
+        <div className="nav-label">
+          WORKSPACE
+        </div>
+
+
+        <div className="nav-item active">
+          <LayoutDashboard size={19} />
+          Overview
+        </div>
+
+
+        <div className="nav-item">
+          <Server size={19} />
+          Servers
+        </div>
+
+
+        <div className="nav-item">
+          <Bell size={19} />
+          Alerts
+        </div>
+
+
+        <div className="nav-item">
+          <ShieldCheck size={19} />
+          Self-Healing
+        </div>
+
+
+        <div className="sidebar-bottom">
+
+          <div className="connection-dot"></div>
+
+          API Connection
+
+          <span className="online-text">
+            {error ? "Offline" : "Connected"}
+          </span>
+
+        </div>
+
+      </aside>
+
+
+      {/* MAIN CONTENT */}
+
+      <main className="main-content">
+
+
+        {/* HEADER */}
+
+        <header className="topbar">
+
+          <div>
+            <h2>Infrastructure Overview</h2>
+
+            <p>
+              Monitor your server performance and health
+            </p>
+          </div>
+
+
+          <button
+            className="refresh-button"
+            onClick={loadDashboard}
+          >
+
+            <RefreshCw size={16} />
+
+            Refresh
+
+          </button>
+
+        </header>
+
+
+        {/* ERROR MESSAGE */}
+
+        {error && (
+
+          <div className="error-banner">
+
+            <AlertTriangle size={18} />
+
+            {error}
+
+          </div>
+
+        )}
+
+
+        {/* WELCOME SECTION */}
+
+        <section className="welcome-section">
+
+          <div>
+
+            <div className="eyebrow">
+              SMARTOPS CONTROL CENTER
+            </div>
+
+            <h1>
+              Server Monitoring Dashboard
+            </h1>
+
+            <p>
+              Real-time infrastructure insights and intelligent diagnostics.
+            </p>
+
+          </div>
+
+
+          <div className="server-status">
+
+            <span className="status-dot"></span>
+
+            {healthStatus}
+
+          </div>
+
+        </section>
+
+
+        {/* METRIC CARDS */}
+
+        <section className="overview-grid">
+
+
+          <MetricCard
+            title="CPU Utilization"
+            value={metrics ? cpu.toFixed(1) : null}
+            icon={Cpu}
+            color="blue"
+            subtitle="Processor usage"
+          />
+
+
+          <MetricCard
+            title="Memory Usage"
+            value={metrics ? ram.toFixed(1) : null}
+            icon={MemoryStick}
+            color="purple"
+            subtitle="RAM consumption"
+          />
+
+
+          <MetricCard
+            title="Disk Usage"
+            value={metrics ? disk.toFixed(1) : null}
+            icon={HardDrive}
+            color="orange"
+            subtitle="Storage utilization"
+          />
+
+
+          <div className="metric-card">
+
+            <div className="metric-heading">
+
+              <span>Server Status</span>
+
+              <div className="metric-icon green">
+                <ShieldCheck size={21} />
+              </div>
+
+            </div>
+
+
+            <div className="status-value">
+
+              {metrics ? healthStatus : "Waiting"}
+
+            </div>
+
+
+            <div className="metric-subtitle">
+
+              {metrics?.hostname || "No server connected"}
+
+            </div>
+
+          </div>
+
+        </section>
+
+
+        {/* PERFORMANCE CHARTS */}
+
+        <section className="charts-grid">
+
+
+          {/* CPU CHART */}
+
+          <div className="panel">
+
+            <div className="panel-heading">
+
+              <div>
+
+                <h3>CPU Performance</h3>
+
+                <p>Historical CPU utilization</p>
+
+              </div>
+
+              <Cpu size={20} />
+
+            </div>
+
+
+            <div className="chart-area">
+
+              {history.length > 0 ? (
+
+                <ResponsiveContainer
+                  width="100%"
+                  height="100%"
+                >
+
+                  <AreaChart data={history}>
+
+                    <defs>
+
+                      <linearGradient
+                        id="cpuGradient"
+                        x1="0"
+                        y1="0"
+                        x2="0"
+                        y2="1"
+                      >
+
+                        <stop
+                          offset="0%"
+                          stopColor="#5796ff"
+                          stopOpacity={0.35}
+                        />
+
+                        <stop
+                          offset="100%"
+                          stopColor="#5796ff"
+                          stopOpacity={0}
+                        />
+
+                      </linearGradient>
+
+                    </defs>
+
+
+                    <CartesianGrid
+                      stroke="#273449"
+                      strokeDasharray="3 3"
+                    />
+
+
+                    <XAxis
+                      dataKey="time"
+                      stroke="#8996a9"
+                      tick={{ fontSize: 10 }}
+                    />
+
+
+                    <YAxis
+                      domain={[0, 100]}
+                      stroke="#8996a9"
+                    />
+
+
+                    <Tooltip
+                      contentStyle={{
+                        background: "#111c2d",
+                        border: "1px solid #334155"
+                      }}
+                    />
+
+
+                    <Area
+                      type="monotone"
+                      dataKey="cpu_usage"
+                      stroke="#5796ff"
+                      fill="url(#cpuGradient)"
+                    />
+
+                  </AreaChart>
+
+                </ResponsiveContainer>
+
+              ) : (
+
+                <div className="empty-state">
+                  Waiting for monitoring history...
+                </div>
+
+              )}
+
+            </div>
+
+          </div>
+
+
+          {/* RAM CHART */}
+
+          <div className="panel">
+
+            <div className="panel-heading">
+
+              <div>
+
+                <h3>Memory Performance</h3>
+
+                <p>Historical RAM utilization</p>
+
+              </div>
+
+              <MemoryStick size={20} />
+
+            </div>
+
+
+            <div className="chart-area">
+
+              {history.length > 0 ? (
+
+                <ResponsiveContainer
+                  width="100%"
+                  height="100%"
+                >
+
+                  <LineChart data={history}>
+
+                    <CartesianGrid
+                      stroke="#273449"
+                      strokeDasharray="3 3"
+                    />
+
+
+                    <XAxis
+                      dataKey="time"
+                      stroke="#8996a9"
+                      tick={{ fontSize: 10 }}
+                    />
+
+
+                    <YAxis
+                      domain={[0, 100]}
+                      stroke="#8996a9"
+                    />
+
+
+                    <Tooltip
+                      contentStyle={{
+                        background: "#111c2d",
+                        border: "1px solid #334155"
+                      }}
+                    />
+
+
+                    <Line
+                      type="monotone"
+                      dataKey="ram_usage"
+                      stroke="#a78bfa"
+                      strokeWidth={3}
+                      dot={false}
+                    />
+
+                  </LineChart>
+
+                </ResponsiveContainer>
+
+              ) : (
+
+                <div className="empty-state">
+                  Waiting for monitoring history...
+                </div>
+
+              )}
+
+            </div>
+
+          </div>
+
+        </section>
+
+
+        {/* ALERTS AND SYSTEM INFORMATION */}
+
+        <section className="bottom-grid">
+
+
+          {/* ALERTS */}
+
+          <div className="panel">
+
+            <div className="panel-heading">
+
+              <div>
+
+                <h3>Recent Alerts</h3>
+
+                <p>Latest detected server problems</p>
+
+              </div>
+
+              <Bell size={20} />
+
+            </div>
+
+
+            {alerts.length > 0 ? (
+
+              alerts.map((alert) => (
+
+                <div
+                  className="alert-row"
+                  key={alert.id}
+                >
+
+                  <AlertTriangle
+                    size={19}
+                    className="alert-icon"
+                  />
+
+
+                  <div className="alert-info">
+
+                    <strong>
+                      {alert.message}
+                    </strong>
+
+                    <span>
+                      {alert.alert_type} · {alert.severity}
+                    </span>
+
+                    <span>
+                      {formatTime(
+                        new Date(alert.created_at)
+                      )}
+                    </span>
+
+                  </div>
+
+                </div>
+
+              ))
+
+            ) : (
+
+              <div className="empty-state">
+                No alerts recorded yet.
+              </div>
+
+            )}
+
+          </div>
+
+
+          {/* SYSTEM INFORMATION */}
+
+          <div className="panel">
+
+            <div className="panel-heading">
+
+              <div>
+
+                <h3>System Information</h3>
+
+                <p>Connected server details</p>
+
+              </div>
+
+              <Server size={20} />
+
+            </div>
+
+
+            <div className="info-row">
+
+              <span>Hostname</span>
+
+              <strong>
+                {metrics?.hostname || "--"}
+              </strong>
+
+            </div>
+
+
+            <div className="info-row">
+
+              <span>Operating System</span>
+
+              <strong>
+                {metrics?.operating_system || "Windows"}
+              </strong>
+
+            </div>
+
+
+            <div className="info-row">
+
+              <span>Monitoring records</span>
+
+              <strong>
+                {history.length}
+              </strong>
+
+            </div>
+
+
+            <div className="info-row">
+
+              <span>Last updated</span>
+
+              <strong>
+                {formatTime(lastUpdated)}
+              </strong>
+
+            </div>
+
+
+            <div className="info-row">
+
+              <span>Refresh interval</span>
+
+              <strong>
+                5 seconds
+              </strong>
+
+            </div>
+
+          </div>
+
+        </section>
+
+
+        {/* FOOTER */}
+
+        <footer className="footer">
+
+          <span>
+            <Zap size={14} />
+            SMARTOPS PLATFORM
+          </span>
+
+
+          <span>
+            {loading
+              ? "Loading..."
+              : "Monitoring dashboard active"}
+          </span>
+
+        </footer>
+
+
+      </main>
+
+    </div>
+
+  );
+
+}
+
+
+export default App;
