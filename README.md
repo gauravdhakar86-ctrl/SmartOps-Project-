@@ -222,6 +222,20 @@ SmartOps/
 - Cloud infrastructure health reporting.
 - Expanded diagnostic capabilities.
 
+
+
+## Application Screenshots
+
+### Dashboard Overview
+![Dashboard](docs/screenshots/Overview.png)
+
+### Alerts Management
+![Alerts](docs/screenshots/Alerts.png)
+
+### Root Cause Analysis
+![RCA](docs/screenshots/RCA.png)
+
+
 ## Author
 
 **Gaurav Dhakar**
