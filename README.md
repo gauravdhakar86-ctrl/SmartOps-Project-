@@ -57,44 +57,6 @@ The recovery workflow is recommendation-based and does not automatically termina
 ![SmartOps Architecture](/Architecture.png)
 
 
-## System Architecture
-
-```text
-             User / Administrator
-                     |
-                     v
-             React Dashboard
-                     |
-                     v
-                Nginx
-                     |
-                     v
-              FastAPI Backend
-                     |
-          +----------+----------+
-          |                     |
-          v                     v
-      SQLite DB          Intelligence Engine
-          |                     |
-          v                     v
-    Historical Data       RCA & Diagnostics
-                                |
-                                v
-                      Recovery Recommendations
-
-
-             Monitoring Agent
-                     |
-                     v
-               psutil Metrics
-                     |
-                     v
-             CPU / RAM / Disk
-                     |
-                     v
-                 SQLite DB
-```
-
 ## AWS Deployment
 
 SmartOps is deployed on an AWS EC2 instance using Amazon Linux 2023.
