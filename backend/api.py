@@ -1,19 +1,124 @@
-
+﻿
 
 import json
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Literal
+
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+from fastapi import FastAPI, Query, HTTPException, Path, Depends, Request
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+import jwt
+from pwdlib import PasswordHash
 from agent.service_recovery import get_service_details
-from datetime import datetime
-from pydantic import BaseModel, Field
-from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.database import (
     initialize_database,
-    get_connection
+    get_connection,
+    get_user_by_username,
+    get_user_by_id,
+    update_user_login_success,
+    record_login_failure_with_lockout,
+    log_auth_event
 )
 
-from agent.process_analyzer import analyze_processes
+import psutil
+
+from agent.process_analyzer import (
+    analyze_processes,
+    is_protected_process,
+    normalize_process_name,
+)
 from agent.intelligence_engine import run_intelligence
+
+
+logger = logging.getLogger(__name__)
+
+
+# =====================================
+# PHASE 3: AUTHENTICATION / RBAC
+# =====================================
+
+JWT_ALGORITHM = "HS256"
+JWT_ISSUER = "smartops"
+JWT_AUDIENCE = "smartops-api"
+ACCESS_TOKEN_MINUTES = 30
+MAX_FAILED_LOGINS = 5
+ACCOUNT_LOCK_MINUTES = 15
+
+password_hasher = PasswordHash.recommended()
+DUMMY_PASSWORD_HASH = password_hasher.hash("SmartOps-dummy-password-never-used")
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    username: str = Field(min_length=3, max_length=50)
+    password: str = Field(min_length=1, max_length=256)
+
+
+def get_jwt_secret() -> str:
+    secret = os.getenv("SMARTOPS_JWT_SECRET")
+    if not secret or len(secret.encode("utf-8")) < 32:
+        raise HTTPException(status_code=503, detail="Authentication is not configured. Set SMARTOPS_JWT_SECRET.")
+    return secret
+
+
+def create_access_token(user: dict) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user["username"], "uid": user["id"], "role": user["role"],
+        "type": "access", "iss": JWT_ISSUER, "aud": JWT_AUDIENCE,
+        "iat": now, "exp": now + timedelta(minutes=ACCESS_TOKEN_MINUTES)
+    }
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Authentication required",
+                            headers={"WWW-Authenticate": "Bearer"})
+    try:
+        payload = jwt.decode(
+            credentials.credentials, get_jwt_secret(),
+            algorithms=[JWT_ALGORITHM], audience=JWT_AUDIENCE, issuer=JWT_ISSUER,
+            options={"require": ["exp", "iat", "sub", "uid", "role", "type"]}
+        )
+        if payload.get("type") != "access":
+            raise jwt.InvalidTokenError("Invalid token type")
+        user = get_user_by_id(payload.get("uid"))
+        if (not user or not user.get("is_active")
+                or user.get("username") != payload.get("sub")
+                or user.get("role") != payload.get("role")):
+            raise HTTPException(status_code=401, detail="Account inactive or token invalid",
+                                headers={"WWW-Authenticate": "Bearer"})
+        return user
+    except HTTPException:
+        raise
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Access token expired",
+                            headers={"WWW-Authenticate": "Bearer"})
+    except (jwt.InvalidTokenError, TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid access token",
+                            headers={"WWW-Authenticate": "Bearer"})
+
+
+def require_roles(*allowed_roles):
+    def role_dependency(current_user=Depends(get_current_user)):
+        if current_user["role"] not in allowed_roles:
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        return current_user
+    return role_dependency
+
+
+def request_metadata(request: Request):
+    return {
+        "source_ip": request.client.host if request.client else None,
+        "user_agent": request.headers.get("user-agent", "")[:500] or None
+    }
+
 
 
 # =====================================
@@ -38,8 +143,8 @@ app.add_middleware(
         "http://127.0.0.1:5173"
     ],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"]
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"]
 )
 
 
@@ -98,6 +203,96 @@ def startup():
     print("SmartOps RCA API enabled!")
 
 
+
+
+# =====================================
+# PHASE 3: LOGIN AND CURRENT USER
+# =====================================
+
+@app.post("/auth/login")
+def login(request: Request, credentials: LoginRequest):
+    username = credentials.username.strip()
+    metadata = request_metadata(request)
+    user = get_user_by_username(username)
+
+    if user is None:
+        try:
+            password_hasher.verify(credentials.password, DUMMY_PASSWORD_HASH)
+        except Exception:
+            pass
+        log_auth_event(username=username, event_type="LOGIN_FAILURE", success=False,
+                       source_ip=metadata["source_ip"], user_agent=metadata["user_agent"],
+                       details="Invalid credentials.")
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    if not user.get("is_active"):
+        log_auth_event(username=username, user_id=user["id"], event_type="LOGIN_FAILURE",
+                       success=False, source_ip=metadata["source_ip"],
+                       user_agent=metadata["user_agent"], details="Inactive account attempt.")
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    locked_until = user.get("locked_until")
+    if locked_until:
+        try:
+            locked_until_dt = datetime.fromisoformat(locked_until)
+            if locked_until_dt.tzinfo is None:
+                locked_until_dt = locked_until_dt.astimezone()
+            if locked_until_dt > datetime.now(timezone.utc):
+                log_auth_event(username=username, user_id=user["id"],
+                               event_type="LOGIN_FAILURE", success=False,
+                               source_ip=metadata["source_ip"], user_agent=metadata["user_agent"],
+                               details="Temporarily locked account attempt.")
+                raise HTTPException(status_code=423, detail="Account temporarily locked")
+        except ValueError:
+            logger.warning("Invalid locked_until for user ID %s", user["id"])
+
+    try:
+        valid = password_hasher.verify(credentials.password, user["password_hash"])
+    except Exception:
+        logger.exception("Password hash verification failed for user ID %s", user["id"])
+        valid = False
+
+    if not valid:
+        failed_count, account_locked = record_login_failure_with_lockout(
+            user["id"],
+            max_attempts=MAX_FAILED_LOGINS,
+            lock_minutes=ACCOUNT_LOCK_MINUTES
+        )
+
+        event_type = "LOGIN_FAILURE"
+        details = "Invalid credentials."
+
+        if account_locked:
+            event_type = "ACCOUNT_LOCKED"
+            details = "Locked after repeated failed logins."
+        log_auth_event(username=username, user_id=user["id"], event_type=event_type,
+                       success=False, source_ip=metadata["source_ip"],
+                       user_agent=metadata["user_agent"], details=details)
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    if not update_user_login_success(user["id"]):
+        raise HTTPException(status_code=401, detail="Account is inactive")
+
+    log_auth_event(username=username, user_id=user["id"], event_type="LOGIN_SUCCESS",
+                   success=True, source_ip=metadata["source_ip"],
+                   user_agent=metadata["user_agent"], details="Login successful.")
+    user = get_user_by_id(user["id"])
+    return {
+        "access_token": create_access_token(user),
+        "token_type": "bearer",
+        "expires_in": ACCESS_TOKEN_MINUTES * 60,
+        "user": {"id": user["id"], "username": user["username"], "role": user["role"]}
+    }
+
+
+@app.get("/auth/me", dependencies=[Depends(get_current_user)])
+def authenticated_user(current_user=Depends(get_current_user)):
+    return {
+        "id": current_user["id"], "username": current_user["username"],
+        "role": current_user["role"], "is_active": bool(current_user["is_active"])
+    }
+
+
 # =====================================
 # 1. HOME API
 # =====================================
@@ -135,11 +330,11 @@ def health():
             "rca_api": "enabled"
         }
 
-    except Exception as error:
-
+    except Exception:
+        logger.exception("Health check database connection failed")
         raise HTTPException(
             status_code=503,
-            detail=f"Database connection failed: {str(error)}"
+            detail="Database connection unavailable"
         )
 
     finally:
@@ -152,7 +347,7 @@ def health():
 # 3. LATEST SERVER METRICS
 # =====================================
 
-@app.get("/metrics")
+@app.get("/metrics", dependencies=[Depends(get_current_user)])
 def get_latest_metrics():
 
     connection = get_connection()
@@ -188,7 +383,7 @@ def get_latest_metrics():
 # 4. MONITORING HISTORY
 # =====================================
 
-@app.get("/history")
+@app.get("/history", dependencies=[Depends(get_current_user)])
 def get_history(
     limit: int = Query(default=20, ge=1, le=500)
 ):
@@ -225,7 +420,7 @@ def get_history(
 # 5. SERVER ALERTS
 # =====================================
 
-@app.get("/alerts")
+@app.get("/alerts", dependencies=[Depends(get_current_user)])
 def get_alerts(
     limit: int = Query(default=20, ge=1, le=500),
     status: str = Query(default="ACTIVE")
@@ -291,7 +486,7 @@ def get_alerts(
 # 6. SPECIFIC MONITORING RECORD
 # =====================================
 
-@app.get("/history/{record_id}")
+@app.get("/history/{record_id}", dependencies=[Depends(get_current_user)])
 def get_record(record_id: int):
 
     connection = get_connection()
@@ -356,7 +551,7 @@ def api_info():
 # 8. RAM RECOVERY ANALYSIS
 # =====================================
 
-@app.get("/recovery/analyze")
+@app.get("/recovery/analyze", dependencies=[Depends(get_current_user)])
 def recovery_analysis():
 
     try:
@@ -375,11 +570,11 @@ def recovery_analysis():
             "note": "Analysis only. No process was terminated."
         }
 
-    except Exception as error:
-
+    except Exception:
+        logger.exception("Recovery analysis failed")
         raise HTTPException(
             status_code=500,
-            detail=f"Recovery analysis failed: {str(error)}"
+            detail="Recovery analysis could not be completed"
         )
 
 
@@ -387,7 +582,7 @@ def recovery_analysis():
 # 9. SMARTOPS INTELLIGENCE ANALYSIS
 # =====================================
 
-@app.get("/intelligence/analyze")
+@app.get("/intelligence/analyze", dependencies=[Depends(get_current_user)])
 def intelligence_analysis():
 
     connection = get_connection()
@@ -427,11 +622,11 @@ def intelligence_analysis():
     except HTTPException:
         raise
 
-    except Exception as error:
-
+    except Exception:
+        logger.exception("Intelligence analysis failed")
         raise HTTPException(
             status_code=500,
-            detail=f"Intelligence analysis failed: {str(error)}"
+            detail="Intelligence analysis could not be completed"
         )
 
     finally:
@@ -443,7 +638,7 @@ def intelligence_analysis():
 # 10. GET ALL INCIDENTS
 # =====================================
 
-@app.get("/incidents")
+@app.get("/incidents", dependencies=[Depends(get_current_user)])
 def get_incidents(
     limit: int = Query(default=50, ge=1, le=500),
     status: str = Query(default="ALL")
@@ -504,7 +699,7 @@ def get_incidents(
 # 11. GET SPECIFIC INCIDENT
 # =====================================
 
-@app.get("/incidents/{incident_id}")
+@app.get("/incidents/{incident_id}", dependencies=[Depends(get_current_user)])
 def get_incident(incident_id: int):
 
     connection = get_connection()
@@ -542,7 +737,7 @@ def get_incident(incident_id: int):
 # 12. GET RCA REPORTS FOR AN INCIDENT
 # =====================================
 
-@app.get("/incidents/{incident_id}/rca")
+@app.get("/incidents/{incident_id}/rca", dependencies=[Depends(get_current_user)])
 def get_incident_rca(
     incident_id: int,
     limit: int = Query(default=50, ge=1, le=500)
@@ -597,7 +792,7 @@ def get_incident_rca(
 # 13. GET RECENT RCA REPORTS
 # =====================================
 
-@app.get("/rca/reports")
+@app.get("/rca/reports", dependencies=[Depends(get_current_user)])
 def get_rca_reports(
     limit: int = Query(default=50, ge=1, le=500),
     incident_id: int = Query(default=None, ge=1)
@@ -661,31 +856,88 @@ def get_rca_reports(
         connection.close()
 
 # =====================================================
-# PHASE 3: RECOVERY APPROVAL WORKFLOW
+# PHASE 3: SECURE, ANALYSIS-ONLY RECOVERY WORKFLOW
 # =====================================================
 
-# Only these action types are accepted.
-ALLOWED_RECOVERY_ACTIONS = {
-    "SERVICE_RESTART",
-    "DISK_CLEANUP",
-    "RAM_RECOMMENDATION"
-}
+# Only RAM recommendations are supported. Actual recovery execution
+# is intentionally not implemented by this API.
+ALLOWED_RECOVERY_ACTIONS = {"RAM_RECOMMENDATION"}
+
+
+class RecoveryActionParameters(BaseModel):
+    """Strict parameters for a non-executable RAM recommendation."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True
+    )
+
+    process_name: str = Field(min_length=1, max_length=255)
+    pid: int = Field(gt=0, strict=True)
+    memory_mb: float = Field(gt=0, allow_inf_nan=False)
+
+    execution_mode: Literal["ANALYSIS_ONLY"] = "ANALYSIS_ONLY"
+    termination_allowed: Literal[False] = False
+    automatic_recovery: Literal[False] = False
+
+    @field_validator("process_name")
+    @classmethod
+    def validate_process_name(cls, value: str) -> str:
+        if value.strip().casefold() in {
+            "unknown", "none", "null", "string", "example", "process"
+        }:
+            raise ValueError("A real process name is required; placeholder values are not allowed")
+        if is_protected_process(value):
+            raise ValueError("Protected processes cannot be submitted for recovery")
+        return value
+
+
+    @field_validator("memory_mb", mode="before")
+    @classmethod
+    def validate_memory_value(cls, value):
+        # Reject booleans and numeric strings rather than coercing them.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("memory_mb must be a numeric value")
+        return value
 
 
 class RecoveryActionRequest(BaseModel):
-    incident_id: int
-    action_type: str
-    description: str
-    risk_level: str = "LOW"
-    parameters: dict = Field(default_factory=dict)
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True
+    )
+
+    incident_id: int = Field(gt=0, strict=True)
+    action_type: Literal["RAM_RECOMMENDATION"]
+    description: str = Field(min_length=10, max_length=1000)
+    risk_level: Literal["LOW"] = "LOW"
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str) -> str:
+        if value.casefold() in {"string", "test", "example", "description"}:
+            raise ValueError("A meaningful recovery recommendation description is required")
+        return value
+    parameters: RecoveryActionParameters
 
 
 class RecoveryApprovalRequest(BaseModel):
-    approved_by: str
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True
+    )
+
+    # This is currently a user-supplied label, NOT an authenticated identity.
+    approved_by: str = Field(min_length=1, max_length=100)
 
 
 class RecoveryRejectionRequest(BaseModel):
-    rejected_reason: str
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True
+    )
+
+    rejected_reason: str = Field(min_length=1, max_length=1000)
 
 
 def recovery_log(
@@ -722,39 +974,75 @@ def recovery_log(
 # 14. CREATE RECOVERY ACTION
 # =====================================================
 
-@app.post("/recovery/actions")
+@app.post("/recovery/actions", dependencies=[Depends(require_roles("ADMIN", "OPERATOR"))])
 def create_recovery_action(request: RecoveryActionRequest):
+    """Create a pending, analysis-only RAM recommendation."""
 
-    action_type = request.action_type.upper()
-    risk_level = request.risk_level.upper()
-
+    action_type = request.action_type
     if action_type not in ALLOWED_RECOVERY_ACTIONS:
         raise HTTPException(
             status_code=400,
             detail="Unsupported recovery action type"
         )
 
-    if risk_level not in ["LOW", "MEDIUM", "HIGH"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Risk level must be LOW, MEDIUM, or HIGH"
-        )
+    parameters = request.parameters.model_dump(mode="json")
 
-    if not request.description.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Description cannot be empty"
-        )
+    # Verify the submitted PID against the process currently running on this host.
+    # The API records a recommendation only; it never terminates or modifies a process.
+    try:
+        process = psutil.Process(parameters["pid"])
+        with process.oneshot():
+            if not process.is_running():
+                raise HTTPException(status_code=409, detail="The submitted process is no longer running")
+
+            actual_name = process.name()
+            actual_memory_mb = process.memory_info().rss / (1024 * 1024)
+
+        submitted_name = normalize_process_name(parameters["process_name"])
+        verified_name = normalize_process_name(actual_name)
+
+        if submitted_name != verified_name:
+            raise HTTPException(
+                status_code=409,
+                detail="The submitted process name does not match the process running at that PID",
+            )
+
+        if is_protected_process(actual_name):
+            raise HTTPException(
+                status_code=403,
+                detail="Protected processes cannot receive recovery recommendations",
+            )
+
+        if actual_memory_mb <= 0:
+            raise HTTPException(
+                status_code=409,
+                detail="The process memory usage could not be verified",
+            )
+
+        # Trust server-observed process details, not client-supplied RAM values.
+        parameters["process_name"] = actual_name
+        parameters["memory_mb"] = round(actual_memory_mb, 2)
+
+    except psutil.NoSuchProcess:
+        raise HTTPException(status_code=404, detail="The submitted process PID does not exist")
+    except psutil.AccessDenied:
+        raise HTTPException(status_code=403, detail="Permission denied while verifying the submitted process")
+    except psutil.ZombieProcess:
+        raise HTTPException(status_code=409, detail="Zombie processes cannot receive recovery recommendations")
 
     connection = get_connection()
 
     try:
         cursor = connection.cursor()
 
-        cursor.execute(
-            "SELECT id FROM incidents WHERE id = ?",
-            (request.incident_id,)
-        )
+        # Acquire the write reservation before checking and inserting.
+        cursor.execute("BEGIN IMMEDIATE")
+
+        cursor.execute("""
+            SELECT id, resource, status
+            FROM incidents
+            WHERE id = ?
+        """, (request.incident_id,))
 
         incident = cursor.fetchone()
 
@@ -763,6 +1051,53 @@ def create_recovery_action(request: RecoveryActionRequest):
                 status_code=404,
                 detail="Incident not found"
             )
+
+        if str(incident["resource"]).upper() != "RAM":
+            raise HTTPException(
+                status_code=409,
+                detail="RAM recommendations can only be linked to RAM incidents"
+            )
+
+        if str(incident["status"]).upper() != "OPEN":
+            raise HTTPException(
+                status_code=409,
+                detail="Recovery recommendations require an open incident"
+            )
+
+        # Prevent duplicate recommendations for the same process and incident.
+        cursor.execute("""
+            SELECT id, status, parameters_json
+            FROM recovery_actions
+            WHERE incident_id = ?
+              AND action_type = 'RAM_RECOMMENDATION'
+              AND status IN ('PENDING_APPROVAL', 'APPROVED', 'COMPLETED')
+        """, (request.incident_id,))
+
+        for existing_action in cursor.fetchall():
+            try:
+                existing_parameters = json.loads(
+                    existing_action["parameters_json"] or "{}"
+                )
+            except (json.JSONDecodeError, TypeError):
+                existing_parameters = {}
+
+            if not isinstance(existing_parameters, dict):
+                existing_parameters = {}
+
+            existing_name = existing_parameters.get("process_name", "")
+            if (
+                isinstance(existing_name, str)
+                and existing_name.strip().casefold()
+                == parameters["process_name"].casefold()
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "A recommendation for this process already exists "
+                        f"(action ID {existing_action['id']}, "
+                        f"status {existing_action['status']})"
+                    )
+                )
 
         now = datetime.now().isoformat()
 
@@ -778,15 +1113,14 @@ def create_recovery_action(request: RecoveryActionRequest):
                 updated_at,
                 parameters_json
             )
-            VALUES (?, ?, ?, ?, 'PENDING_APPROVAL', 1, ?, ?, ?)
+            VALUES (?, ?, ?, 'LOW', 'PENDING_APPROVAL', 1, ?, ?, ?)
         """, (
             request.incident_id,
             action_type,
-            request.description.strip(),
-            risk_level,
+            request.description,
             now,
             now,
-            json.dumps(request.parameters)
+            json.dumps(parameters, allow_nan=False)
         ))
 
         action_id = cursor.lastrowid
@@ -797,16 +1131,17 @@ def create_recovery_action(request: RecoveryActionRequest):
             request.incident_id,
             "ACTION_CREATED",
             "PENDING_APPROVAL",
-            "Recovery action created. Approval is required."
+            "Analysis-only RAM recommendation created. No recovery was executed."
         )
 
         connection.commit()
 
         return {
             "status": "success",
-            "message": "Recovery action submitted for approval",
+            "message": "Analysis-only recommendation submitted for approval",
             "action_id": action_id,
             "action_status": "PENDING_APPROVAL",
+            "execution_mode": "ANALYSIS_ONLY",
             "execution_performed": False
         }
 
@@ -814,11 +1149,12 @@ def create_recovery_action(request: RecoveryActionRequest):
         connection.rollback()
         raise
 
-    except Exception as error:
+    except Exception:
         connection.rollback()
+        logger.exception("Could not create recovery recommendation")
         raise HTTPException(
             status_code=500,
-            detail=f"Could not create recovery action: {str(error)}"
+            detail="Could not create recovery recommendation"
         )
 
     finally:
@@ -829,12 +1165,11 @@ def create_recovery_action(request: RecoveryActionRequest):
 # 15. GET RECOVERY ACTIONS
 # =====================================================
 
-@app.get("/recovery/actions")
+@app.get("/recovery/actions", dependencies=[Depends(get_current_user)])
 def get_recovery_actions(
     limit: int = Query(default=50, ge=1, le=500),
     status: str = Query(default="ALL")
 ):
-
     allowed_statuses = [
         "ALL",
         "PENDING_APPROVAL",
@@ -879,8 +1214,11 @@ def get_recovery_actions(
             action = dict(row)
 
             try:
-                action["parameters"] = json.loads(
+                parsed_parameters = json.loads(
                     action.get("parameters_json") or "{}"
+                )
+                action["parameters"] = (
+                    parsed_parameters if isinstance(parsed_parameters, dict) else {}
                 )
             except (json.JSONDecodeError, TypeError):
                 action["parameters"] = {}
@@ -901,23 +1239,17 @@ def get_recovery_actions(
 # 16. APPROVE RECOVERY ACTION
 # =====================================================
 
-@app.post("/recovery/actions/{action_id}/approve")
+@app.post("/recovery/actions/{action_id}/approve", dependencies=[Depends(require_roles("ADMIN"))])
 def approve_recovery_action(
-    action_id: int,
-    request: RecoveryApprovalRequest
+    action_id: int = Path(gt=0),
+    current_user=Depends(require_roles("ADMIN"))
 ):
-
-    if not request.approved_by.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Approver name cannot be empty"
-        )
+    """Record approval by the authenticated ADMIN only; never execute recovery."""
 
     connection = get_connection()
 
     try:
         cursor = connection.cursor()
-
         now = datetime.now().isoformat()
 
         cursor.execute("""
@@ -928,19 +1260,19 @@ def approve_recovery_action(
                 approved_at = ?,
                 updated_at = ?
             WHERE id = ?
-            AND status = 'PENDING_APPROVAL'
-            AND approval_required = 1
+              AND action_type = 'RAM_RECOMMENDATION'
+              AND status = 'PENDING_APPROVAL'
+              AND approval_required = 1
         """, (
-            request.approved_by.strip(),
+            current_user["username"],
             now,
             now,
             action_id
         ))
 
         if cursor.rowcount == 0:
-
             cursor.execute("""
-                SELECT status
+                SELECT status, action_type
                 FROM recovery_actions
                 WHERE id = ?
             """, (action_id,))
@@ -955,7 +1287,10 @@ def approve_recovery_action(
 
             raise HTTPException(
                 status_code=409,
-                detail=f"Action cannot be approved. Current status: {existing['status']}"
+                detail=(
+                    "Action cannot be approved. "
+                    f"Current status: {existing['status']}"
+                )
             )
 
         cursor.execute("""
@@ -972,7 +1307,11 @@ def approve_recovery_action(
             action["incident_id"],
             "APPROVAL",
             "APPROVED",
-            f"Recovery action approved by {request.approved_by.strip()}."
+            (
+                f"Approval recorded for authenticated ADMIN "
+                f"'{current_user['username']}'. Identity verified by JWT. "
+                f"No recovery action was executed."
+            )
         )
 
         connection.commit()
@@ -981,7 +1320,8 @@ def approve_recovery_action(
             "status": "success",
             "action_id": action_id,
             "action_status": "APPROVED",
-            "message": "Approval recorded. No recovery action has been executed.",
+            "message": "Approval recorded for the authenticated ADMIN user; no recovery was executed.",
+            "execution_mode": "ANALYSIS_ONLY",
             "execution_performed": False
         }
 
@@ -989,11 +1329,12 @@ def approve_recovery_action(
         connection.rollback()
         raise
 
-    except Exception as error:
+    except Exception:
         connection.rollback()
+        logger.exception("Recovery approval update failed")
         raise HTTPException(
             status_code=500,
-            detail=f"Approval failed: {str(error)}"
+            detail="Recovery approval could not be recorded"
         )
 
     finally:
@@ -1004,23 +1345,18 @@ def approve_recovery_action(
 # 17. REJECT RECOVERY ACTION
 # =====================================================
 
-@app.post("/recovery/actions/{action_id}/reject")
+@app.post("/recovery/actions/{action_id}/reject", dependencies=[Depends(require_roles("ADMIN"))])
 def reject_recovery_action(
-    action_id: int,
-    request: RecoveryRejectionRequest
+    action_id: int = Path(gt=0),
+    request: RecoveryRejectionRequest = ...,
+    current_user=Depends(require_roles("ADMIN"))
 ):
-
-    if not request.rejected_reason.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Rejection reason cannot be empty"
-        )
+    """Record rejection only. No recovery operation is performed."""
 
     connection = get_connection()
 
     try:
         cursor = connection.cursor()
-
         now = datetime.now().isoformat()
 
         cursor.execute("""
@@ -1030,17 +1366,18 @@ def reject_recovery_action(
                 rejected_reason = ?,
                 updated_at = ?
             WHERE id = ?
-            AND status = 'PENDING_APPROVAL'
+              AND action_type = 'RAM_RECOMMENDATION'
+              AND status = 'PENDING_APPROVAL'
+              AND approval_required = 1
         """, (
-            request.rejected_reason.strip(),
+            request.rejected_reason,
             now,
             action_id
         ))
 
         if cursor.rowcount == 0:
-
             cursor.execute("""
-                SELECT status
+                SELECT status, action_type
                 FROM recovery_actions
                 WHERE id = ?
             """, (action_id,))
@@ -1055,7 +1392,10 @@ def reject_recovery_action(
 
             raise HTTPException(
                 status_code=409,
-                detail=f"Action cannot be rejected. Current status: {existing['status']}"
+                detail=(
+                    "Action cannot be rejected. "
+                    f"Current status: {existing['status']}"
+                )
             )
 
         cursor.execute("""
@@ -1072,7 +1412,7 @@ def reject_recovery_action(
             action["incident_id"],
             "REJECTION",
             "REJECTED",
-            request.rejected_reason.strip()
+            request.rejected_reason
         )
 
         connection.commit()
@@ -1081,7 +1421,7 @@ def reject_recovery_action(
             "status": "success",
             "action_id": action_id,
             "action_status": "REJECTED",
-            "message": "Recovery action rejected. Nothing was executed.",
+            "message": "Recommendation rejected. No recovery was executed.",
             "execution_performed": False
         }
 
@@ -1089,11 +1429,12 @@ def reject_recovery_action(
         connection.rollback()
         raise
 
-    except Exception as error:
+    except Exception:
         connection.rollback()
+        logger.exception("Recovery rejection update failed")
         raise HTTPException(
             status_code=500,
-            detail=f"Rejection failed: {str(error)}"
+            detail="Recovery rejection could not be recorded"
         )
 
     finally:
@@ -1104,19 +1445,17 @@ def reject_recovery_action(
 # 18. GET RECOVERY AUDIT LOGS
 # =====================================================
 
-@app.get("/recovery/logs")
+@app.get("/recovery/logs", dependencies=[Depends(get_current_user)])
 def get_recovery_logs(
     limit: int = Query(default=100, ge=1, le=500),
     action_id: int = Query(default=None, ge=1)
 ):
-
     connection = get_connection()
 
     try:
         cursor = connection.cursor()
 
         if action_id is not None:
-
             cursor.execute("""
                 SELECT *
                 FROM recovery_logs
@@ -1124,9 +1463,7 @@ def get_recovery_logs(
                 ORDER BY id DESC
                 LIMIT ?
             """, (action_id, limit))
-
         else:
-
             cursor.execute("""
                 SELECT *
                 FROM recovery_logs
@@ -1148,6 +1485,38 @@ def get_recovery_logs(
         connection.close()
 
 
+# =====================================================
+# READ-ONLY WINDOWS SERVICE ANALYSIS
+# =====================================================
+
+@app.get("/recovery/services/{service_name}", dependencies=[Depends(get_current_user)])
+def analyze_service_for_recovery(
+    service_name: str = Path(min_length=1, max_length=256)
+):
+    """
+    Read-only Windows service analysis.
+    This endpoint never starts, stops, or restarts a service.
+    """
+
+    result = get_service_details(service_name)
+
+    if result.get("status") == "NOT_FOUND":
+        raise HTTPException(
+            status_code=404,
+            detail="Windows service not found"
+        )
+
+    if result.get("status") == "ERROR":
+        logger.error("Read-only service analysis failed for requested service")
+        raise HTTPException(
+            status_code=500,
+            detail="Windows service analysis could not be completed"
+        )
+
+    return result
+
+
+
 # =====================================
 # APPLICATION READY
 # =====================================
@@ -1162,20 +1531,3 @@ if __name__ == "__main__":
         port=8000,
         reload=True
     )
-
-@app.get("/recovery/services/{service_name}")
-def analyze_service_for_recovery(service_name: str):
-    """
-    Analyze a Windows service before considering recovery.
-    This endpoint only reads service information.
-    It never restarts or stops a service.
-    """
-    result = get_service_details(service_name)
-
-    if result.get("status") == "NOT_FOUND":
-        raise HTTPException(status_code=404, detail=result.get("message"))
-
-    if result.get("status") == "ERROR":
-        raise HTTPException(status_code=500, detail=result.get("message"))
-
-    return result

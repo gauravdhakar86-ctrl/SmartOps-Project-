@@ -1,6 +1,8 @@
 
 
 import { useEffect, useState } from "react";
+import Login from "./Login";
+import { apiFetch, getAccessToken, clearSession } from "./api";
 
 import {
   Activity,
@@ -16,7 +18,8 @@ import {
   Zap,
   CheckCircle,
   History,
-  FileText
+  FileText,
+  LogOut
 } from "lucide-react";
 
 import {
@@ -71,9 +74,7 @@ function AlertHistory() {
     try {
       if (showLoader) setLoading(true);
 
-      const response = await fetch(
-        `${API}/alerts?status=ALL&limit=500`
-      );
+      const response = await apiFetch(`/alerts?status=ALL&limit=500`);
 
       if (!response.ok) {
         throw new Error(`Alert API returned ${response.status}`);
@@ -112,8 +113,17 @@ function AlertHistory() {
     (alert) => alert.status === "RESOLVED"
   ).length;
 
+  // Older records without a reliable hostname are retained for manual review.
+  const isLegacyAlert = (alert) => {
+    const hostname = String(alert.hostname || "").trim().toUpperCase();
+    return hostname === "" || hostname === "UNKNOWN";
+  };
+
+  const legacyCount = alerts.filter(isLegacyAlert).length;
+
   const visibleAlerts = alerts.filter((alert) => {
     if (filter === "ALL") return true;
+    if (filter === "LEGACY") return isLegacyAlert(alert);
     return alert.status === filter;
   });
 
@@ -133,7 +143,7 @@ function AlertHistory() {
       <style>{`
         .history-stats {
           display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
+          grid-template-columns: repeat(4, minmax(0, 1fr));
           gap: 17px;
           margin-bottom: 22px;
         }
@@ -171,7 +181,7 @@ function AlertHistory() {
         .history-table {
           width: 100%;
           border-collapse: collapse;
-          min-width: 750px;
+          min-width: 900px;
           font-size: 12px;
         }
 
@@ -225,6 +235,25 @@ function AlertHistory() {
         .status-badge.resolved {
           background: #173d35;
           color: #4bd4a3;
+        }
+
+        .server-badge {
+          display: inline-block;
+          padding: 5px 9px;
+          border-radius: 6px;
+          font-size: 10px;
+          font-weight: 700;
+          white-space: nowrap;
+        }
+
+        .server-badge.current {
+          background: #173d35;
+          color: #75dfb8;
+        }
+
+        .server-badge.legacy {
+          background: #473321;
+          color: #f6c17e;
         }
 
         .self-healing-intro {
@@ -321,6 +350,19 @@ function AlertHistory() {
           </div>
         </div>
 
+        <div className="metric-card">
+          <div className="metric-heading">
+            <span>Legacy Alerts</span>
+            <AlertTriangle size={20} />
+          </div>
+
+          <div className="metric-value">{legacyCount}</div>
+
+          <div className="metric-subtitle">
+            Missing or unknown hostname · Review required
+          </div>
+        </div>
+
       </section>
 
       <section className="panel history-panel">
@@ -335,7 +377,7 @@ function AlertHistory() {
         </div>
 
         <div className="history-filters">
-          {["ALL", "ACTIVE", "RESOLVED"].map((item) => (
+          {["ALL", "ACTIVE", "RESOLVED", "LEGACY"].map((item) => (
             <button
               key={item}
               className={`history-filter ${
@@ -343,7 +385,11 @@ function AlertHistory() {
               }`}
               onClick={() => setFilter(item)}
             >
-              {item === "ALL" ? "All Alerts" : item}
+              {item === "ALL"
+                ? "All Alerts"
+                : item === "LEGACY"
+                  ? "Legacy / Needs Review"
+                  : item}
             </button>
           ))}
         </div>
@@ -355,8 +401,11 @@ function AlertHistory() {
 
         ) : visibleAlerts.length === 0 ? (
           <div className="empty-state">
-            No {filter === "ALL" ? "" : filter.toLowerCase() + " "}
-            alerts found.
+            {filter === "ALL"
+              ? "No alerts found."
+              : filter === "LEGACY"
+                ? "No legacy alerts found."
+                : `No ${filter.toLowerCase()} alerts found.`}
           </div>
 
         ) : (
@@ -367,6 +416,7 @@ function AlertHistory() {
                 <tr>
                   <th>ID</th>
                   <th>Alert</th>
+                  <th>Server</th>
                   <th>Severity</th>
                   <th>Status</th>
                   <th>Created</th>
@@ -382,6 +432,24 @@ function AlertHistory() {
                     <td>
                       <strong>{alert.alert_type}</strong>
                       <small>{alert.message}</small>
+                    </td>
+
+                    <td>
+                      {isLegacyAlert(alert) ? (
+                        <>
+                          <span className="server-badge legacy">
+                            LEGACY / NEEDS REVIEW
+                          </span>
+                          <small>Hostname: {alert.hostname || "Missing"}</small>
+                        </>
+                      ) : (
+                        <>
+                          <span className="server-badge current">
+                            CURRENT SERVER
+                          </span>
+                          <small>{alert.hostname}</small>
+                        </>
+                      )}
                     </td>
 
                     <td>
@@ -434,9 +502,7 @@ function IntelligencePanel() {
       setLoading(true);
       setError("");
 
-      const response = await fetch(
-        `${API}/intelligence/analyze`
-      );
+      const response = await apiFetch(`/intelligence/analyze`);
 
       if (!response.ok) {
         const detail = await response.json().catch(() => ({}));
@@ -892,9 +958,7 @@ function RecoveryPanel() {
       setLoading(true);
       setError("");
 
-      const response = await fetch(
-        `${API}/recovery/analyze`
-      );
+      const response = await apiFetch(`/recovery/analyze`);
 
       if (!response.ok) {
         const detail = await response.json().catch(() => ({}));
@@ -1264,7 +1328,7 @@ function RCAReportsPage() {
       if (showLoader) setLoading(true);
       else setRefreshing(true);
 
-      const response = await fetch(`${API}/rca/reports?limit=100`);
+      const response = await apiFetch(`/rca/reports?limit=100`);
 
       if (!response.ok) {
         const detail = await response.json().catch(() => ({}));
@@ -1737,6 +1801,69 @@ function App() {
   const [lastUpdated, setLastUpdated] = useState(null);
   const [activePage, setActivePage] = useState("overview");
 
+  const [currentUser, setCurrentUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
+
+  // Restore and validate the saved login session.
+  useEffect(() => {
+    let mounted = true;
+
+    const handleUnauthorized = () => {
+      if (mounted) {
+        setCurrentUser(null);
+        setAuthChecking(false);
+      }
+    };
+
+    window.addEventListener("smartops:unauthorized", handleUnauthorized);
+
+    async function restoreSession() {
+      if (!getAccessToken()) {
+        setAuthChecking(false);
+        return;
+      }
+
+      try {
+        const response = await apiFetch("/auth/me");
+
+        if (!response.ok) {
+          throw new Error("Session expired");
+        }
+
+        const data = await response.json();
+
+        if (mounted) {
+          setCurrentUser(data.user || data);
+        }
+      } catch {
+        clearSession();
+        if (mounted) setCurrentUser(null);
+      } finally {
+        if (mounted) setAuthChecking(false);
+      }
+    }
+
+    restoreSession();
+
+    return () => {
+      mounted = false;
+      window.removeEventListener(
+        "smartops:unauthorized",
+        handleUnauthorized
+      );
+    };
+  }, []);
+
+  function handleLogout() {
+    clearSession();
+    setCurrentUser(null);
+    setMetrics(null);
+    setHistory([]);
+    setAlerts([]);
+    setActivePage("overview");
+  }
+
+
   // Fetch data from FastAPI
 
   async function loadDashboard() {
@@ -1748,9 +1875,9 @@ function App() {
         alertResponse
       ] = await Promise.all([
 
-        fetch(`${API}/metrics`),
-        fetch(`${API}/history?limit=20`),
-        fetch(`${API}/alerts?limit=10&status=ACTIVE`)
+        apiFetch(`/metrics`),
+        apiFetch(`/history?limit=20`),
+        apiFetch(`/alerts?limit=10&status=ACTIVE`)
 
       ]);
 
@@ -1816,17 +1943,14 @@ function App() {
   // Automatically refresh every 5 seconds
 
   useEffect(() => {
+    if (!currentUser) return;
 
     loadDashboard();
 
-    const timer = setInterval(
-      loadDashboard,
-      5000
-    );
+    const timer = setInterval(loadDashboard, 5000);
 
     return () => clearInterval(timer);
-
-  }, []);
+  }, [currentUser]);
 
   const cpu = metrics?.cpu_usage ?? 0;
   const ram = metrics?.ram_usage ?? 0;
@@ -1843,6 +1967,18 @@ function App() {
       ? date.toLocaleTimeString()
       : "--";
   };
+
+  if (authChecking) {
+    return (
+      <div className="auth-loading">
+        Checking SmartOps session...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return <Login onLogin={setCurrentUser} />;
+  }
 
   return (
 
@@ -1909,25 +2045,41 @@ function App() {
           RCA Reports
         </button>
 
-        <button
-          className={`nav-item ${
-            activePage === "self-healing" ? "active" : ""
-          }`}
-          onClick={() => setActivePage("self-healing")}
-        >
-          <ShieldCheck size={19} />
-          Self-Healing
-        </button>
+        {currentUser?.role !== "VIEWER" && (
+          <button
+            className={`nav-item ${
+              activePage === "self-healing" ? "active" : ""
+            }`}
+            onClick={() => setActivePage("self-healing")}
+          >
+            <ShieldCheck size={19} />
+            Self-Healing
+          </button>
+        )}
 
         <div className="sidebar-bottom">
 
-          <div className="connection-dot"></div>
+          <div className="sidebar-user">
+            <div className="sidebar-user-name">
+              {currentUser?.username || "User"}
+            </div>
+            <div className="sidebar-user-role">
+              {currentUser?.role || "USER"}
+            </div>
+          </div>
 
-          API Connection
+          <div className="sidebar-connection">
+            <div className="connection-dot"></div>
+            API Connection
+            <span className="online-text">
+              {error ? "Offline" : "Connected"}
+            </span>
+          </div>
 
-          <span className="online-text">
-            {error ? "Offline" : "Connected"}
-          </span>
+          <button type="button" className="sidebar-logout" onClick={handleLogout}>
+            <LogOut size={16} />
+            Logout
+          </button>
 
         </div>
 
@@ -1945,7 +2097,7 @@ function App() {
 
           <RCAReportsPage />
 
-        ) : activePage === "self-healing" ? (
+        ) : activePage === "self-healing" && currentUser?.role !== "VIEWER" ? (
 
           <>
             <IntelligencePanel />

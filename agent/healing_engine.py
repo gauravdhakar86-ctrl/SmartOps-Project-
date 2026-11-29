@@ -46,13 +46,13 @@ def check_service(service_name, service_status):
 
         print("\n[WARNING] Service failure detected!")
 
-        print("[ACTION] Attempting automatic recovery...")
+        print("[SIMULATION MODE] Simulating recovery action...")
 
         # SAFE DEMONSTRATION:
         # Simulate restarting a test service.
         service_status = "running"
 
-        print("[ACTION] Restart operation simulated.")
+        print("[SIMULATION MODE] Restart operation simulated. No actual service was restarted.")
 
         if service_status == "running":
 

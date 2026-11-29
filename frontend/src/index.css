@@ -519,3 +519,222 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+/* ===============================
+   SMARTOPS LOGIN PAGE
+================================ */
+
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(circle at top left, #172c50, transparent 45%),
+    #0b1120;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 430px;
+  padding: 40px;
+  background: #101a2b;
+  border: 1px solid #26344a;
+  border-radius: 18px;
+  box-shadow: 0 25px 70px rgba(0, 0, 0, 0.35);
+}
+
+.login-brand-icon {
+  width: 62px;
+  height: 62px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 18px;
+  border-radius: 16px;
+  background: #2563eb;
+  color: white;
+}
+
+.login-card h1,
+.login-subtitle {
+  text-align: center;
+}
+
+.login-card h1 {
+  font-size: 30px;
+}
+
+.login-subtitle {
+  color: #8291a8;
+  font-size: 9px;
+  letter-spacing: 1.5px;
+  margin-top: 6px;
+  margin-bottom: 38px;
+}
+
+.login-card h2 {
+  font-size: 23px;
+  margin-bottom: 8px;
+}
+
+.login-description {
+  color: #8291a8;
+  font-size: 14px;
+  margin-bottom: 26px;
+}
+
+.login-card form label {
+  display: block;
+  color: #cbd5e1;
+  font-size: 13px;
+  margin: 18px 0 9px;
+}
+
+.login-input-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 13px;
+  height: 48px;
+  border: 1px solid #34445e;
+  border-radius: 9px;
+  background: #0b1120;
+  color: #8291a8;
+}
+
+.login-input-wrapper:focus-within {
+  border-color: #3b82f6;
+}
+
+.login-input-wrapper input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #e8eef8;
+  font-size: 14px;
+}
+
+.password-toggle {
+  border: none;
+  background: transparent;
+  color: #8291a8;
+  display: flex;
+  align-items: center;
+}
+
+.login-button {
+  width: 100%;
+  height: 48px;
+  margin-top: 25px;
+  border: none;
+  border-radius: 9px;
+  background: #2563eb;
+  color: white;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.login-button:hover {
+  background: #1d4ed8;
+}
+
+.login-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.login-error {
+  margin-top: 15px;
+  padding: 11px;
+  border-radius: 8px;
+  background: #451a24;
+  color: #fca5a5;
+  font-size: 13px;
+}
+
+.login-footer {
+  text-align: center;
+  color: #8291a8;
+  font-size: 12px;
+  margin-top: 28px;
+}
+
+@media (max-width: 480px) {
+  .login-card {
+    padding: 28px 22px;
+  }
+}
+
+/* SmartOps User Profile and Logout */
+.sidebar-user {
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 10px;
+}
+.sidebar-user-name {
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sidebar-user-role {
+  color: #94a3b8;
+  font-size: 11px;
+  margin-top: 4px;
+  letter-spacing: 1px;
+}
+.sidebar-connection {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.sidebar-logout {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.2);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.sidebar-logout:hover {
+  background: rgba(239, 68, 68, 0.18);
+}
+
+/* Sidebar bottom layout fix */
+.sidebar-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  gap: 10px;
+  margin-top: auto;
+  box-sizing: border-box;
+}
+
+.sidebar-user,
+.sidebar-connection,
+.sidebar-logout {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.sidebar-connection {
+  flex-wrap: wrap;
+}
+
+.sidebar-logout {
+  min-height: 42px;
+  position: relative;
+  z-index: 5;
+  pointer-events: auto;
+}

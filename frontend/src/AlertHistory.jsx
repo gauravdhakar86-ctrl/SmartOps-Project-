@@ -1,6 +1,7 @@
 
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "./api";
 import {
   Bell,
   RefreshCw,
@@ -22,9 +23,7 @@ function AlertHistory() {
     try {
       setLoading(true);
 
-      const response = await fetch(
-        `${API}/alerts?status=${filter}&limit=100`
-      );
+      const response = await apiFetch(`/alerts?status=${filter}&limit=100`);
 
       if (!response.ok) {
         throw new Error("Unable to load alert history");

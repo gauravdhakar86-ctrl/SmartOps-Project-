@@ -1,5 +1,6 @@
 
 import json
+import math
 from agent.process_analyzer import analyze_processes
 from backend.database import get_connection, current_time
 
@@ -245,109 +246,194 @@ def save_rca(incident_id, finding):
 # ==========================================
 
 def create_ram_recovery_recommendations(incident_id):
+    """Create review-only RAM recommendations; never execute recovery."""
 
     print("\n===== RAM RECOVERY RECOMMENDATION ENGINE =====")
 
-    # Step 1: Analyze running processes
+    # Validate the incident identifier before using it in a query.
+    if (
+        isinstance(incident_id, bool)
+        or not isinstance(incident_id, int)
+        or incident_id <= 0
+    ):
+        raise ValueError("Invalid incident ID.")
+
+    # Collect process data before opening a write transaction so that
+    # process enumeration does not hold SQLite's writer lock.
     analysis = analyze_processes()
 
-    candidates = analysis.get(
-        "high_memory_candidates", []
-    )
+    if not isinstance(analysis, dict):
+        raise ValueError("Process analyzer returned an invalid response.")
 
-    if not candidates:
+    # The analyzer must explicitly confirm that no execution is permitted.
+    if (
+        analysis.get("execution_performed") is not False
+        or analysis.get("termination_allowed") is not False
+        or analysis.get("automatic_recovery") is not False
+    ):
+        raise RuntimeError(
+            "Process analyzer safety state is missing or unsafe; "
+            "recommendation creation aborted."
+        )
 
-        print("No high-memory candidates found.")
+    candidates = analysis.get("high_memory_candidates")
 
-        return {
-            "status": "NO_CANDIDATES",
-            "created": 0,
-            "skipped": 0
-        }
+    if not isinstance(candidates, list):
+        raise ValueError("Process analyzer returned an invalid candidate list.")
 
     connection = get_connection()
-
     created_count = 0
     skipped_count = 0
 
     try:
-
         cursor = connection.cursor()
 
+        # Serialize writers before checking for duplicate recommendations.
+        cursor.execute("BEGIN IMMEDIATE")
+
+        # Confirm that the target incident exists inside this transaction.
+        cursor.execute(
+            "SELECT id FROM incidents WHERE id = ? LIMIT 1",
+            (incident_id,)
+        )
+
+        if cursor.fetchone() is None:
+            raise ValueError("Incident does not exist.")
+
+        if not candidates:
+            connection.commit()
+            print("No high-memory candidates found.")
+            return {
+                "status": "NO_CANDIDATES",
+                "created": 0,
+                "skipped": 0,
+                "execution_performed": False
+            }
+
+        # Load existing active/completed recommendations once per run.
+        cursor.execute("""
+            SELECT id, status, parameters_json
+            FROM recovery_actions
+            WHERE incident_id = ?
+              AND action_type = 'RAM_RECOMMENDATION'
+              AND status IN (
+                  'PENDING_APPROVAL',
+                  'APPROVED',
+                  'COMPLETED'
+              )
+        """, (incident_id,))
+
+        existing_actions = cursor.fetchall()
+        existing_names = set()
+        malformed_existing_record = False
+
+        for existing in existing_actions:
+            try:
+                parameters = json.loads(existing["parameters_json"] or "{}")
+            except (json.JSONDecodeError, TypeError):
+                parameters = None
+
+            if not isinstance(parameters, dict):
+                malformed_existing_record = True
+                print(
+                    f"[WARNING] Cannot safely inspect existing action "
+                    f"#{existing['id']}; matching candidates will be skipped."
+                )
+                continue
+
+            existing_name = parameters.get("process_name")
+            if isinstance(existing_name, str) and existing_name.strip():
+                existing_names.add(existing_name.strip().casefold())
+
         for process in candidates:
+            if not isinstance(process, dict):
+                print("[SKIPPED] Invalid process record.")
+                skipped_count += 1
+                continue
 
-            process_name = process.get("name", "Unknown")
+            process_name = process.get("name")
             process_pid = process.get("pid")
-            memory_mb = process.get("memory_mb", 0)
+            memory_mb = process.get("memory_mb")
 
-            # Safety validation
-            if process.get("protected", True):
+            # Fail closed: all safety flags must be explicitly false.
+            if (
+                process.get("protected", True) is not False
+                or process.get("action_allowed", True) is not False
+                or process.get("termination_allowed", True) is not False
+                or process.get("automatic_recovery", True) is not False
+            ):
                 print(
-                    f"[SKIPPED] Protected process: {process_name}"
+                    f"[SKIPPED] Safety validation failed: "
+                    f"{process_name if isinstance(process_name, str) else 'Unknown'}"
                 )
                 skipped_count += 1
                 continue
 
-            if process.get("action_allowed", False):
+            if process.get("high_memory") is not True:
+                print("[SKIPPED] Candidate is not explicitly classified as high-memory.")
+                skipped_count += 1
+                continue
+
+            if (
+                not isinstance(process_name, str)
+                or not process_name.strip()
+                or process_name.strip().casefold() == "unknown"
+                or len(process_name.strip()) > 255
+                or any(ord(char) < 32 for char in process_name)
+            ):
+                print("[SKIPPED] Invalid process name.")
+                skipped_count += 1
+                continue
+
+            process_name = process_name.strip()
+
+            if (
+                isinstance(process_pid, bool)
+                or not isinstance(process_pid, int)
+                or process_pid <= 0
+            ):
+                print(f"[SKIPPED] Invalid PID: {process_name}")
+                skipped_count += 1
+                continue
+
+            if isinstance(memory_mb, bool) or not isinstance(memory_mb, (int, float)):
+                print(f"[SKIPPED] Invalid RAM value: {process_name}")
+                skipped_count += 1
+                continue
+
+            try:
+                memory_mb = float(memory_mb)
+            except (TypeError, ValueError, OverflowError):
+                print(f"[SKIPPED] Invalid RAM value: {process_name}")
+                skipped_count += 1
+                continue
+
+            if not math.isfinite(memory_mb) or memory_mb <= 0:
+                print(f"[SKIPPED] Invalid RAM value: {process_name}")
+                skipped_count += 1
+                continue
+
+            memory_mb = round(memory_mb, 2)
+            normalized_name = process_name.casefold()
+
+            # If legacy JSON is malformed, we cannot reliably determine
+            # whether this process already has a recommendation. Fail closed.
+            if malformed_existing_record:
                 print(
-                    f"[SKIPPED] Unexpected action permission: {process_name}"
+                    f"[SKIPPED] Existing recommendation data is malformed; "
+                    f"duplicate status is unknown for {process_name}."
                 )
                 skipped_count += 1
                 continue
 
-            # Step 2: Check existing recommendations
-            cursor.execute("""
-                SELECT id, status, parameters_json
-                FROM recovery_actions
-                WHERE incident_id = ?
-                AND action_type = 'RAM_RECOMMENDATION'
-                AND status IN (
-                    'PENDING_APPROVAL',
-                    'APPROVED',
-                    'COMPLETED'
+            if normalized_name in existing_names:
+                print(
+                    f"[DUPLICATE PREVENTED] {process_name} already has "
+                    f"a recommendation for incident #{incident_id}."
                 )
-            """, (incident_id,))
-
-            existing_actions = cursor.fetchall()
-
-            duplicate = False
-
-            for existing in existing_actions:
-
-                try:
-                    parameters = json.loads(
-                        existing["parameters_json"] or "{}"
-                    )
-                except (json.JSONDecodeError, TypeError):
-                    parameters = {}
-
-                existing_name = str(
-                    parameters.get("process_name", "")
-                ).lower()
-
-                current_name = process_name.lower()
-
-                # Match by process name to avoid creating
-                # duplicate recommendations for the same app.
-                if existing_name == current_name:
-
-                    duplicate = True
-
-                    print(
-                        f"[DUPLICATE PREVENTED] "
-                        f"{process_name} already has "
-                        f"action #{existing['id']} "
-                        f"({existing['status']})."
-                    )
-
-                    break
-
-            if duplicate:
-
                 skipped_count += 1
                 continue
 
-            # Step 3: Create recommendation
             description = (
                 f"Review {process_name}, PID {process_pid}, "
                 f"which is currently using {memory_mb} MB RAM. "
@@ -378,28 +464,19 @@ def create_ram_recovery_recommendations(incident_id):
                     updated_at,
                     parameters_json
                 )
-                VALUES (
-                    ?, 
-                    'RAM_RECOMMENDATION',
-                    ?,
-                    'LOW',
-                    'PENDING_APPROVAL',
-                    1,
-                    ?,
-                    ?,
-                    ?
-                )
+                VALUES (?, 'RAM_RECOMMENDATION', ?, 'LOW',
+                        'PENDING_APPROVAL', 1, ?, ?, ?)
             """, (
                 incident_id,
                 description,
                 timestamp,
                 timestamp,
-                json.dumps(parameters)
+                json.dumps(parameters, allow_nan=False)
             ))
 
             action_id = cursor.lastrowid
 
-            # Step 4: Save audit log
+            # Action and audit log are committed or rolled back together.
             cursor.execute("""
                 INSERT INTO recovery_logs (
                     action_id,
@@ -418,17 +495,18 @@ def create_ram_recovery_recommendations(incident_id):
                 "RECOMMENDATION_CREATED",
                 "PENDING_APPROVAL",
                 f"RAM recommendation created for {process_name}. "
-                f"No process was terminated.",
+                f"No process was terminated; no recovery was executed.",
                 timestamp
             ))
 
+            # Include the new name immediately to guard against duplicate
+            # process entries within the same analyzer response.
+            existing_names.add(normalized_name)
             created_count += 1
 
             print(
-                f"[RECOMMENDATION CREATED] "
-                f"Action ID: {action_id} | "
-                f"Process: {process_name} | "
-                f"RAM: {memory_mb} MB"
+                f"[RECOMMENDATION CREATED] Action ID: {action_id} | "
+                f"Process: {process_name} | RAM: {memory_mb} MB"
             )
 
         connection.commit()
@@ -437,6 +515,7 @@ def create_ram_recovery_recommendations(incident_id):
         print("Created:", created_count)
         print("Skipped:", skipped_count)
         print("Process termination: DISABLED")
+        print("Automatic recovery: DISABLED")
         print("Execution performed: NO")
 
         return {
@@ -447,12 +526,10 @@ def create_ram_recovery_recommendations(incident_id):
         }
 
     except Exception:
-
         connection.rollback()
         raise
 
     finally:
-
         connection.close()
 
 # ==========================================

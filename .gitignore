@@ -1,41 +1,46 @@
 ﻿# Python
 __pycache__/
 *.py[cod]
-*.pyo
-*.pyd
 .pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.venv/
 venv/
+.venv/
 
 # Node
 node_modules/
-dist/
-build/
+frontend/dist/
 
-# Environment secrets
+# Environment and secrets
 .env
 .env.*
 !.env.example
 
-# Logs and temporary files
-*.log
-*.tmp
-
-# IDE
-.vscode/
-.idea/
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Local database - retain source/schema, not runtime data
+# SQLite databases and backups
 *.db
 *.sqlite
 *.sqlite3
+backend/backups/
 
-# Python coverage
-.coverage
-htmlcov/
+# Logs
+logs/
+*.log
+agent/healing_logs.json
+
+# Temporary backups
+*.bak
+*.before_*
+*backup*.py
+
+# Temporary development scripts
+apply_auth_patch.py
+fix_patch_regex.py
+update_sidebar.py
+
+# Local password administration utilities
+backend/reset_admin_password.py
+backend/reset_test_user_password.py
+backend/api_before_recovery_validation.py
+backend/create_rbac_test_users.py
+
+# Backup files
+*.backup
+*backup*
