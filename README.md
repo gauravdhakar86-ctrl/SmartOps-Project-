@@ -54,7 +54,7 @@ The recovery workflow is recommendation-based and does not automatically termina
 
 ## Project Architecture & Overview
 
-![SmartOps Architecture](docs/smartops-overview.png)
+![SmartOps Architecture](/Architecture.png)
 
 
 ## System Architecture
