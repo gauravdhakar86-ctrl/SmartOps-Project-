@@ -189,13 +189,19 @@ SmartOps/
 ## Application Screenshots
 
 ### Dashboard Overview
-![Dashboard](docs/screenshots/Overview.png)
+![Dashboard](/Overview.png)
 
-### Alerts Management
-![Alerts](docs/screenshots/Alerts.png)
+![Dashboard](/Overview2.png)
 
-### Root Cause Analysis
-![RCA](docs/screenshots/RCA.png)
+
+### Servers Management
+![Server](/Server.png)
+
+### Self Healing Analysis
+![Self Healing](Selfhealing.png)
+
+![Self Healing](Selfhealing1.png)
+
 
 
 ## Author
