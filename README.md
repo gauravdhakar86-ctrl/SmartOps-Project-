@@ -51,6 +51,12 @@ The recovery workflow is recommendation-based and does not automatically termina
 | Deployment | Linux systemd |
 | Version Control | Git, GitHub |
 
+
+## Project Architecture & Overview
+
+![SmartOps Architecture](docs/smartops-overview.png)
+
+
 ## System Architecture
 
 ```text
