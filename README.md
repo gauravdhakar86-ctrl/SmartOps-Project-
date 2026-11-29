@@ -144,7 +144,7 @@ Open the local frontend URL displayed by Vite.
 
 ## Project Folder Structure
 
-![SmartOps Project Structure](/project-structure.png)
+![SmartOps Project Structure](/Project-Structure.png)
 
 ## Security & Safety
 
