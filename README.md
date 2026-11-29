@@ -142,30 +142,9 @@ npm run dev
 
 Open the local frontend URL displayed by Vite.
 
-## Project Structure
+## Project Folder Structure
 
-```text
-SmartOps/
-│
-├── agent/
-│   ├── monitor.py
-│   ├── process_analyzer.py
-│   ├── intelligence_engine.py
-│   └── diagnostic_engine.py
-│
-├── backend/
-│   ├── api.py
-│   ├── database.py
-│   └── create_admin.py
-│
-├── frontend/
-│   ├── src/
-│   └── package.json
-│
-├── main.py
-├── requirements.txt
-└── README.md
-```
+![SmartOps Project Structure](/project-structure.png)
 
 ## Security & Safety
 
